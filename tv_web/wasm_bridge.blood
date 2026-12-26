@@ -13,7 +13,7 @@ const S_PWR_IDX: u64 = 8u64
 const S_VOL: u64 = 9u64
 const S_MUTED: u64 = 10u64
 const S_DISP_IDX: u64 = 11u64
-const S_RAIL_COL_BASE: u64 = 12u64 // 3 slots: 12, 13, 14
+const S_RAIL_COL_BASE: u64 = 12u64 // 4 slots: 12, 13, 14, 15
 const S_ACT_KIND: u64 = 16u64
 const S_ACT_RAIL: u64 = 17u64
 const S_ACT_COL: u64 = 18u64
@@ -29,6 +29,8 @@ priv struct WebTile {
     subtitle: str,
     badge: str,
     command: str,
+    kind: str,
+    duration_sec: u64,
     resume_sec: u64,
     accent_rgb: u32,
     focused: bool,
@@ -88,8 +90,63 @@ priv fn decode_nav_dir(code: u32) -> tv_core.NavDir {
     }
 }
 
-priv fn hydrate_shell(st: [u32]) -> tv_core.TvShellState {
+priv fn parse_u64_safe(s: str) -> u64 {
+    try { std.num.parse_u64(s.trim())? } catch {
+        Malformed {} => 0u64
+        std.Overflow {} => 0u64
+    }
+}
+
+priv fn append_local_library(mut s: tv_core.TvShellState, lib_tsv: [u8]) {
+    if lib_tsv.len() == 0u64 { return }
+    let vec_bytes: Vec<u8> = []
+    for i in 0..lib_tsv.len() {
+        vec_bytes.push(lib_tsv[i])
+    }
+    let text = try { std.text.from_utf8(vec_bytes)? } catch { Malformed {} => return }
+    let lines = text.split("\n")
+    let tiles: Vec<tv_core.Tile> = []
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() { continue }
+        let parts = line.split("\t")
+        if parts.len() < 2u64 { continue }
+        let title = parts[0].trim()
+        let path = parts[1].trim()
+        if title.is_empty() || path.is_empty() { continue }
+        let dur = if parts.len() >= 3u64 { parse_u64_safe(parts[2]) } else { 0u64 }
+        let res = if parts.len() >= 4u64 { parse_u64_safe(parts[3]) } else { 0u64 }
+        let sub = if res > 0u64 {
+            let mins = res / 60u64
+            "Local Library • Resume at ${mins}m"
+        } else {
+            "Local Library • Ready to play"
+        }
+        let idx = tiles.len()
+        tiles.push(tv_core.Tile {
+            id: "lib_${idx}",
+            title: title.clone(),
+            subtitle: sub,
+            badge: if res > 0u64 { "RESUME" } else { "LOCAL" },
+            command: path.clone(),
+            kind: .Media { duration_sec: dur, resume_sec: res },
+            accent_rgb: 0x0EA5E9u32,
+        })
+    }
+    if tiles.len() > 0u64 {
+        let added = tiles.len()
+        s.rails.push(tv_core.Rail {
+            id: "local_library",
+            title: "Local Library",
+            tiles: move tiles,
+        })
+        s.focus.rails.push(tv_core.RailSpec { len: added, last_col: 0u64 })
+    }
+}
+
+priv fn hydrate_shell(st: [u32], lib_tsv: [u8]) -> tv_core.TvShellState {
     let s = tv_core.default_home()
+    append_local_library(mut s, lib_tsv)
     if st.len() < 24u64 { return s }
 
     s.focus.zone = match st[S_ZONE] {
@@ -98,11 +155,18 @@ priv fn hydrate_shell(st: [u32]) -> tv_core.TvShellState {
         _ => .Rails
     }
     s.focus.top_idx = st[S_TOP_IDX].to_u64()
-    s.focus.rail_idx = st[S_RAIL_IDX].to_u64()
+    let raw_rail = st[S_RAIL_IDX].to_u64()
+    s.focus.rail_idx = if s.focus.rails.len() == 0u64 {
+        0u64
+    } else {
+        std.num.min<u64>(raw_rail, s.focus.rails.len() - 1u64)
+    }
     s.focus.preferred_col = st[S_PREF_COL].to_u64()
     for i in 0..s.focus.rails.len() {
-        if i < 3u64 {
-            s.focus.rails[i].last_col = st[S_RAIL_COL_BASE + i].to_u64()
+        if i < 4u64 {
+            let c = st[S_RAIL_COL_BASE + i].to_u64()
+            let rlen = s.focus.rails[i].len
+            s.focus.rails[i].last_col = if rlen == 0u64 { 0u64 } else { std.num.min<u64>(c, rlen - 1u64) }
         }
     }
     s.overlay = match st[S_OVERLAY] {
@@ -143,7 +207,7 @@ priv fn flush_shell(s: tv_core.TvShellState, action: tv_core.ShellAction, mut st
     st[S_RAIL_IDX] = s.focus.rail_idx.to_u32()
     st[S_PREF_COL] = s.focus.preferred_col.to_u32()
     for i in 0..s.focus.rails.len() {
-        if i < 3u64 {
+        if i < 4u64 {
             st[S_RAIL_COL_BASE + i] = s.focus.rails[i].last_col.to_u32()
         }
     }
@@ -201,18 +265,82 @@ pub fn b_tv_init(mut st: [u32]) {
     flush_shell(s, .None, mut st)
 }
 
-@export("b_tv_nav")
-pub fn b_tv_nav(mut st: [u32], dir_code: u32) -> u32 {
-    let s = hydrate_shell(st)
+@export("b_tv_nav_with_lib")
+pub fn b_tv_nav_with_lib(mut st: [u32], dir_code: u32, lib_tsv: [u8]) -> u32 {
+    let s = hydrate_shell(st, lib_tsv)
     let dir = decode_nav_dir(dir_code)
     let act = s.apply_nav(dir)
     flush_shell(s, act, mut st)
     st[S_ACT_KIND]
 }
 
-@export("b_tv_snapshot_json")
-pub fn b_tv_snapshot_json(st: [u32], vw: f32, vh: f32, mut out: [u8]) -> u32 {
-    let s = hydrate_shell(st)
+@export("b_tv_nav")
+pub fn b_tv_nav(mut st: [u32], dir_code: u32) -> u32 {
+    let empty: [u8; 0] = []
+    b_tv_nav_with_lib(mut st, dir_code, empty)
+}
+
+@export("b_tv_activate_target")
+pub fn b_tv_activate_target(mut st: [u32], kind: u32, idx_a: u32, idx_b: u32, lib_tsv: [u8]) -> u32 {
+    let s = hydrate_shell(st, lib_tsv)
+    let act: tv_core.ShellAction = if kind == 3u32 {
+        match s.overlay {
+            .Detail { .. } => {
+                if idx_a == 1u32 { s.apply_nav(.Select) } else { s.apply_nav(.Back) }
+            }
+            .Settings => {
+                let row = idx_a.to_u64()
+                if row < 4u64 { s.settings_idx = row }
+                s.apply_nav(.Select)
+            }
+            .PowerMenu => {
+                let row = idx_a.to_u64()
+                if row < 3u64 { s.power_idx = row }
+                s.apply_nav(.Select)
+            }
+            .None => .None
+        }
+    } else {
+        s.overlay = .None
+        s.focus.stack.clear()
+        if kind == 0u32 {
+            s.focus.zone = .TopBar
+            s.focus.top_idx = std.num.min<u64>(idx_a.to_u64(), 2u64)
+            s.apply_nav(.Select)
+        } else if kind == 1u32 {
+            s.focus.zone = .Hero
+            s.apply_nav(.Select)
+        } else if kind == 4u32 {
+            let ri = idx_a.to_u64()
+            if ri < s.focus.rails.len() && s.focus.rails[ri].len > 0u64 {
+                s.focus.zone = .Rails
+                s.focus.rail_idx = ri
+                if idx_b == 0u32 { s.apply_nav(.Left) } else { s.apply_nav(.Right) }
+            } else {
+                .None
+            }
+        } else {
+            let ri = idx_a.to_u64()
+            let ci = idx_b.to_u64()
+            if ri < s.focus.rails.len() && s.focus.rails[ri].len > 0u64 {
+                let col = std.num.min<u64>(ci, s.focus.rails[ri].len - 1u64)
+                s.focus.zone = .Rails
+                s.focus.rail_idx = ri
+                s.focus.rails[ri].last_col = col
+                s.focus.preferred_col = col
+                s.apply_nav(.Select)
+            } else {
+                .None
+            }
+        }
+    }
+    flush_shell(s, act, mut st)
+    st[S_ACT_KIND]
+}
+
+@export("b_tv_snapshot_with_lib")
+pub fn b_tv_snapshot_with_lib(st: [u32], vw: f32, vh: f32, lib_tsv: [u8], mut out: [u8]) -> u32 {
+    let s = hydrate_shell(st, lib_tsv)
     let m = tv_core.compute_screen_metrics(vw, vh)
     let in_rails = s.focus.zone is .Rails
     let rails: Vec<WebRail> = []
@@ -224,16 +352,19 @@ pub fn b_tv_snapshot_json(st: [u32], vw: f32, vh: f32, mut out: [u8]) -> u32 {
         let tiles: Vec<WebTile> = []
         for ci in 0..r.tiles.len() {
             let t = r.tiles[ci]
-            let resume = match t.kind {
-                .Media { resume_sec, .. } => resume_sec
-                _ => 0u64
+            let (kind_s, dur, res) = match t.kind {
+                .Media { duration_sec, resume_sec } => ("Media", duration_sec, resume_sec)
+                .App => ("App", 0u64, 0u64)
+                .Input => ("Input", 0u64, 0u64)
             }
             tiles.push(WebTile {
                 title: t.title.clone(),
                 subtitle: t.subtitle.clone(),
                 badge: t.badge.clone(),
                 command: t.command.clone(),
-                resume_sec: resume,
+                kind: kind_s,
+                duration_sec: dur,
+                resume_sec: res,
                 accent_rgb: t.accent_rgb,
                 focused: active_rail && active_col == ci,
             })
@@ -292,14 +423,22 @@ pub fn b_tv_snapshot_json(st: [u32], vw: f32, vh: f32, mut out: [u8]) -> u32 {
     copy_n.to_u32()
 }
 
+@export("b_tv_snapshot_json")
+pub fn b_tv_snapshot_json(st: [u32], vw: f32, vh: f32, mut out: [u8]) -> u32 {
+    let empty: [u8; 0] = []
+    b_tv_snapshot_with_lib(st, vw, vh, empty, mut out)
+}
+
 @export("b_tv_root")
 pub fn b_tv_root(flag: u32) -> u32 {
     if flag == 0x5456_4F53u32 {
         let st: [u32; 24] = [0u32; 24]
         let out: [u8; 64] = [0u8; 64]
+        let lib: [u8; 16] = [0u8; 16]
         b_tv_init(mut st)
-        let _ = b_tv_nav(mut st, 1u32)
-        return b_tv_snapshot_json(st, 1280.0, 720.0, mut out)
+        let _ = b_tv_nav_with_lib(mut st, 1u32, lib)
+        let _ = b_tv_activate_target(mut st, 2u32, 0u32, 0u32, lib)
+        return b_tv_snapshot_with_lib(st, 1280.0, 720.0, lib, mut out)
     }
     1u32
 }
