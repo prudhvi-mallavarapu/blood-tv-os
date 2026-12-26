@@ -33,6 +33,32 @@ blood build tv_host.main -o target/blood-tv-host
 printf "down\nright\nok\nok\nb\nq\n" | ./target/blood-tv-host --interactive
 ```
 
+## Installing Blood TV OS
+
+### Interactive Installer (Desktop App or Kiosk Appliance)
+
+```sh
+# Guided interactive installer (choose Desktop App or TV Kiosk Appliance)
+./install.sh
+
+# Non-interactive user-local desktop app install (no sudo required)
+./install.sh --mode desktop --scope user --yes
+
+# Dedicated TV kiosk appliance install (cage + systemd, service disabled until enabled)
+sudo ./install.sh --mode kiosk --with-deps --yes
+
+# Uninstall
+./uninstall.sh --scope user
+```
+
+### Debian / Ubuntu `.deb` Package
+
+```sh
+./packaging/build-deb.sh
+sudo apt install ./target/blood-tv-os_0.1.0_$(dpkg --print-architecture).deb
+blood-tv-os --desktop
+```
+
 ## Documentation Map
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md) — System layers, process boundaries, focus engine, and comparison vs. LG webOS.

@@ -5,6 +5,7 @@ Workspace {
         "tv_storage",
         "tv_host",
         "tv_ui",
+        "tv_web",
     ]
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }

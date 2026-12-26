@@ -1,0 +1,8 @@
+Package {
+    name: "tv_web"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "tv_core" }
+    ]
+    ffi: Ffi { symbols: ["b_tv_*"] }
+}

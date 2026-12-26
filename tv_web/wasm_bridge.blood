@@ -1,0 +1,305 @@
+namespace tv_web
+
+// Flat Wasm ABI state slots inside `st: [u32]` (len >= 24)
+const S_ZONE: u64 = 0u64
+const S_TOP_IDX: u64 = 1u64
+const S_RAIL_IDX: u64 = 2u64
+const S_PREF_COL: u64 = 3u64
+const S_OVERLAY: u64 = 4u64
+const S_OV_RAIL: u64 = 5u64
+const S_OV_COL: u64 = 6u64
+const S_SET_IDX: u64 = 7u64
+const S_PWR_IDX: u64 = 8u64
+const S_VOL: u64 = 9u64
+const S_MUTED: u64 = 10u64
+const S_DISP_IDX: u64 = 11u64
+const S_RAIL_COL_BASE: u64 = 12u64 // 3 slots: 12, 13, 14
+const S_ACT_KIND: u64 = 16u64
+const S_ACT_RAIL: u64 = 17u64
+const S_ACT_COL: u64 = 18u64
+const S_STACK_LEN: u64 = 19u64
+const S_STACK_ZONE: u64 = 20u64
+const S_STACK_TOP: u64 = 21u64
+const S_STACK_RAIL: u64 = 22u64
+const S_STACK_COL: u64 = 23u64
+
+@derive(std.Json)
+priv struct WebTile {
+    title: str,
+    subtitle: str,
+    badge: str,
+    command: str,
+    resume_sec: u64,
+    accent_rgb: u32,
+    focused: bool,
+}
+
+@derive(std.Json)
+priv struct WebRail {
+    title: str,
+    win_start: u64,
+    win_end: u64,
+    total: u64,
+    tiles: Vec<WebTile>,
+}
+
+@derive(std.Json)
+priv struct WebMetrics {
+    size_class: str,
+    pad_x: f32,
+    pad_y: f32,
+    section_gap: f32,
+    rail_gap: f32,
+    visible_cols: u64,
+    hero_h: f32,
+    card_w: f32,
+    card_h: f32,
+    modal_w: f32,
+    compact_topbar: bool,
+}
+
+@derive(std.Json)
+priv struct WebSnapshot {
+    zone: str,
+    top_idx: u64,
+    rail_idx: u64,
+    overlay: str,
+    overlay_rail: u64,
+    overlay_col: u64,
+    settings_idx: u64,
+    power_idx: u64,
+    volume: u8,
+    muted: bool,
+    display_mode: str,
+    status: str,
+    metrics: WebMetrics,
+    rails: Vec<WebRail>,
+}
+
+priv fn decode_nav_dir(code: u32) -> tv_core.NavDir {
+    match code {
+        0u32 => .Up
+        1u32 => .Down
+        2u32 => .Left
+        3u32 => .Right
+        4u32 => .Select
+        5u32 => .Back
+        _ => .Home
+    }
+}
+
+priv fn hydrate_shell(st: [u32]) -> tv_core.TvShellState {
+    let s = tv_core.default_home()
+    if st.len() < 24u64 { return s }
+
+    s.focus.zone = match st[S_ZONE] {
+        0u32 => .TopBar
+        1u32 => .Hero
+        _ => .Rails
+    }
+    s.focus.top_idx = st[S_TOP_IDX].to_u64()
+    s.focus.rail_idx = st[S_RAIL_IDX].to_u64()
+    s.focus.preferred_col = st[S_PREF_COL].to_u64()
+    for i in 0..s.focus.rails.len() {
+        if i < 3u64 {
+            s.focus.rails[i].last_col = st[S_RAIL_COL_BASE + i].to_u64()
+        }
+    }
+    s.overlay = match st[S_OVERLAY] {
+        1u32 => .Detail { rail: st[S_OV_RAIL].to_u64(), col: st[S_OV_COL].to_u64() }
+        2u32 => .Settings
+        3u32 => .PowerMenu
+        _ => .None
+    }
+    s.settings_idx = st[S_SET_IDX].to_u64()
+    s.power_idx = st[S_PWR_IDX].to_u64()
+    s.volume = st[S_VOL].to_u8()
+    s.muted = st[S_MUTED] != 0u32
+    s.display_mode = if st[S_DISP_IDX] == 1u32 { "1920x1080 @ 60Hz" } else { "3840x2160 @ 60Hz" }
+    if st[S_STACK_LEN] > 0u32 {
+        let z: tv_core.FocusZone = match st[S_STACK_ZONE] {
+            0u32 => .TopBar
+            1u32 => .Hero
+            _ => .Rails
+        }
+        s.focus.stack.push(tv_core.FocusTarget {
+            zone: z,
+            top_idx: st[S_STACK_TOP].to_u64(),
+            rail_idx: st[S_STACK_RAIL].to_u64(),
+            col_idx: st[S_STACK_COL].to_u64(),
+        })
+    }
+    s
+}
+
+priv fn flush_shell(s: tv_core.TvShellState, action: tv_core.ShellAction, mut st: [u32]) {
+    if st.len() < 24u64 { return }
+    st[S_ZONE] = match s.focus.zone {
+        .TopBar => 0u32
+        .Hero => 1u32
+        .Rails => 2u32
+    }
+    st[S_TOP_IDX] = s.focus.top_idx.to_u32()
+    st[S_RAIL_IDX] = s.focus.rail_idx.to_u32()
+    st[S_PREF_COL] = s.focus.preferred_col.to_u32()
+    for i in 0..s.focus.rails.len() {
+        if i < 3u64 {
+            st[S_RAIL_COL_BASE + i] = s.focus.rails[i].last_col.to_u32()
+        }
+    }
+    match s.overlay {
+        .None => {
+            st[S_OVERLAY] = 0u32
+            st[S_OV_RAIL] = 0u32
+            st[S_OV_COL] = 0u32
+        }
+        .Detail { rail, col } => {
+            st[S_OVERLAY] = 1u32
+            st[S_OV_RAIL] = rail.to_u32()
+            st[S_OV_COL] = col.to_u32()
+        }
+        .Settings => { st[S_OVERLAY] = 2u32 }
+        .PowerMenu => { st[S_OVERLAY] = 3u32 }
+    }
+    st[S_SET_IDX] = s.settings_idx.to_u32()
+    st[S_PWR_IDX] = s.power_idx.to_u32()
+    st[S_VOL] = s.volume.to_u32()
+    st[S_MUTED] = if s.muted { 1u32 } else { 0u32 }
+    st[S_DISP_IDX] = if s.display_mode == "1920x1080 @ 60Hz" { 1u32 } else { 0u32 }
+    if s.focus.stack.len() > 0u64 {
+        let top = s.focus.stack[s.focus.stack.len() - 1u64]
+        st[S_STACK_LEN] = 1u32
+        st[S_STACK_ZONE] = match top.zone { .TopBar => 0u32, .Hero => 1u32, .Rails => 2u32 }
+        st[S_STACK_TOP] = top.top_idx.to_u32()
+        st[S_STACK_RAIL] = top.rail_idx.to_u32()
+        st[S_STACK_COL] = top.col_idx.to_u32()
+    } else {
+        st[S_STACK_LEN] = 0u32
+    }
+    match action {
+        .None => { st[S_ACT_KIND] = 0u32 }
+        .PlayMedia { tile_rail, tile_col } => {
+            st[S_ACT_KIND] = 1u32
+            st[S_ACT_RAIL] = tile_rail.to_u32()
+            st[S_ACT_COL] = tile_col.to_u32()
+        }
+        .LaunchCommand { tile_rail, tile_col } => {
+            st[S_ACT_KIND] = 2u32
+            st[S_ACT_RAIL] = tile_rail.to_u32()
+            st[S_ACT_COL] = tile_col.to_u32()
+        }
+        .ApplyAudio => { st[S_ACT_KIND] = 3u32 }
+        .Sleep => { st[S_ACT_KIND] = 4u32 }
+        .Reboot => { st[S_ACT_KIND] = 5u32 }
+        .PowerOff => { st[S_ACT_KIND] = 6u32 }
+    }
+}
+
+@export("b_tv_init")
+pub fn b_tv_init(mut st: [u32]) {
+    let s = tv_core.default_home()
+    flush_shell(s, .None, mut st)
+}
+
+@export("b_tv_nav")
+pub fn b_tv_nav(mut st: [u32], dir_code: u32) -> u32 {
+    let s = hydrate_shell(st)
+    let dir = decode_nav_dir(dir_code)
+    let act = s.apply_nav(dir)
+    flush_shell(s, act, mut st)
+    st[S_ACT_KIND]
+}
+
+@export("b_tv_snapshot_json")
+pub fn b_tv_snapshot_json(st: [u32], vw: f32, vh: f32, mut out: [u8]) -> u32 {
+    let s = hydrate_shell(st)
+    let m = tv_core.compute_screen_metrics(vw, vh)
+    let in_rails = s.focus.zone is .Rails
+    let rails: Vec<WebRail> = []
+    for ri in 0..s.rails.len() {
+        let r = s.rails[ri]
+        let active_rail = in_rails && s.focus.rail_idx == ri
+        let active_col = s.focus.rail_col(ri)
+        let win = tv_core.visible_rail_window(active_col, r.tiles.len(), m.visible_cols)
+        let tiles: Vec<WebTile> = []
+        for ci in 0..r.tiles.len() {
+            let t = r.tiles[ci]
+            let resume = match t.kind {
+                .Media { resume_sec, .. } => resume_sec
+                _ => 0u64
+            }
+            tiles.push(WebTile {
+                title: t.title.clone(),
+                subtitle: t.subtitle.clone(),
+                badge: t.badge.clone(),
+                command: t.command.clone(),
+                resume_sec: resume,
+                accent_rgb: t.accent_rgb,
+                focused: active_rail && active_col == ci,
+            })
+        }
+        rails.push(WebRail {
+            title: r.title.clone(),
+            win_start: win.start,
+            win_end: win.end,
+            total: r.tiles.len(),
+            tiles: move tiles,
+        })
+    }
+
+    let zone_s = match s.focus.zone { .TopBar => "TopBar", .Hero => "Hero", .Rails => "Rails" }
+    let (ov_s, ov_r, ov_c) = match s.overlay {
+        .None => ("None", 0u64, 0u64)
+        .Detail { rail, col } => ("Detail", rail, col)
+        .Settings => ("Settings", 0u64, 0u64)
+        .PowerMenu => ("PowerMenu", 0u64, 0u64)
+    }
+    let sc_s = match m.size_class { .Compact => "Compact", .Standard => "Standard", .Large => "Large" }
+    let snap = WebSnapshot {
+        zone: zone_s,
+        top_idx: s.focus.top_idx,
+        rail_idx: s.focus.rail_idx,
+        overlay: ov_s,
+        overlay_rail: ov_r,
+        overlay_col: ov_c,
+        settings_idx: s.settings_idx,
+        power_idx: s.power_idx,
+        volume: s.volume,
+        muted: s.muted,
+        display_mode: s.display_mode.clone(),
+        status: s.last_status.clone(),
+        metrics: WebMetrics {
+            size_class: sc_s,
+            pad_x: m.pad_x,
+            pad_y: m.pad_y,
+            section_gap: m.section_gap,
+            rail_gap: m.rail_gap,
+            visible_cols: m.visible_cols,
+            hero_h: m.hero_h,
+            card_w: m.card_w,
+            card_h: m.card_h,
+            modal_w: m.modal_w,
+            compact_topbar: m.compact_topbar,
+        },
+        rails: move rails,
+    }
+    let json = std.json.encode(snap)
+    let bytes = std.bytes.of_str(json)
+    let copy_n = std.num.min<u64>(bytes.len(), out.len())
+    for i in 0..copy_n {
+        out[i] = bytes[i]
+    }
+    copy_n.to_u32()
+}
+
+@export("b_tv_root")
+pub fn b_tv_root(flag: u32) -> u32 {
+    if flag == 0x5456_4F53u32 {
+        let st: [u32; 24] = [0u32; 24]
+        let out: [u8; 64] = [0u8; 64]
+        b_tv_init(mut st)
+        let _ = b_tv_nav(mut st, 1u32)
+        return b_tv_snapshot_json(st, 1280.0, 720.0, mut out)
+    }
+    1u32
+}

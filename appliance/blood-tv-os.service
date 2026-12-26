@@ -10,9 +10,9 @@ PAMName=login
 TTYPath=/dev/tty1
 StandardInput=tty
 UnsetEnvironment=TERM
-Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=BLOOD_TV_DB=/var/lib/blood-tv-os/library.db
 Environment=BLOOD_TV_MEDIA_DIR=/mnt/media
+EnvironmentFile=-/etc/blood-tv-os/env
 ExecStart=/usr/local/bin/blood-tv-session.sh
 Restart=always
 RestartSec=2

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Blood TV OS
+GenericName=10-Foot Smart TV Launcher
+Comment=Fast, ad-free 10-foot Smart TV shell and media launcher
+Exec=blood-tv-os --desktop --live
+Icon=blood-tv-os
+Terminal=false
+Categories=AudioVideo;Video;Player;TV;
+Keywords=TV;Media;Kiosk;Mpv;Blood;
+StartupNotify=true
