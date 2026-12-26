@@ -1,0 +1,202 @@
+namespace tv_host
+
+priv fn print_status(state: tv_core.TvShellState, cec_ok: i32, has_mpv: bool, has_cage: bool, db_count: u64) needs { std.sys.Stdio } {
+    let mpv_s = if has_mpv { "installed" } else { "missing" }
+    let cage_s = if has_cage { "installed" } else { "missing" }
+    let cec_s = if cec_ok != 0i32 { "libcec linked" } else { "stub (install libcec-dev)" }
+    let zone_s = match state.focus.zone {
+        .TopBar => "TopBar[${state.focus.top_idx}]"
+        .Hero => "Hero"
+        .Rails => "Rail[${state.focus.rail_idx}].Col[${state.focus.current_col()}]"
+    }
+    std.sys.Stdio.eprintln("=== Blood TV OS Host (${tv_core.version()}) ===")
+    std.sys.Stdio.eprintln("  mpv       : ${mpv_s}")
+    std.sys.Stdio.eprintln("  cage      : ${cage_s}")
+    std.sys.Stdio.eprintln("  hdmi-cec  : ${cec_s}")
+    std.sys.Stdio.eprintln("  library   : ${db_count} item(s) in SQLite")
+    std.sys.Stdio.eprintln("  focus     : ${zone_s}")
+    std.sys.Stdio.eprintln("  status    : ${state.last_status}")
+}
+
+priv fn render_screen(state: tv_core.TvShellState, visible_cols: u64) needs { std.sys.Stdio } {
+    let out = "\n--- BLOOD TV OS ---  [wifi: ${state.wifi_name}]  [vol: ${state.volume}%${if state.muted { " MUTE" } else { "" }}]  [disp: ${state.display_mode}]\n"
+    let top_labels: Vec<str> = ["Search", "Settings", "Power"]
+    out.push("TOP: ")
+    for i in 0..top_labels.len() {
+        let sel = (state.focus.zone is .TopBar) && state.focus.top_idx == i
+        if sel { out.push("[*${top_labels[i]}*] ") } else { out.push(" ${top_labels[i]}  ") }
+    }
+    out.push("\n")
+    let hero_sel = state.focus.zone is .Hero
+    if hero_sel {
+        out.push("HERO: [*Orbital Horizon (Enter to Resume)*]\n")
+    } else {
+        out.push("HERO:  Orbital Horizon\n")
+    }
+    for ri in 0..state.rails.len() {
+        let r = state.rails[ri]
+        let r_active = (state.focus.zone is .Rails) && state.focus.rail_idx == ri
+        let c_active = state.focus.rail_col(ri)
+        let win = tv_core.visible_rail_window(c_active, r.tiles.len(), visible_cols)
+        let range_lbl = if win.end == 0u64 {
+            "0/0"
+        } else {
+            "${win.start + 1u64}..${win.end}/${r.tiles.len()}"
+        }
+        out.push("${r.title} (${range_lbl}):\n  ")
+        if win.start > 0u64 { out.push("< ") }
+        for ci in win.start..win.end {
+            let t = r.tiles[ci]
+            if r_active && c_active == ci {
+                out.push("[*${t.title}*] ")
+            } else {
+                out.push("[${t.title}] ")
+            }
+        }
+        if win.end < r.tiles.len() { out.push(">") }
+        out.push("\n")
+    }
+    match state.overlay {
+        .None => ()
+        .Detail { rail, col } => {
+            if rail < state.rails.len() && col < state.rails[rail].tiles.len() {
+                let t = state.rails[rail].tiles[col]
+                out.push(">>> MODAL DETAIL: ${t.title} (${t.command}) | Enter=Play/Launch, b=Back\n")
+            }
+        }
+        .Settings => {
+            out.push(">>> MODAL SETTINGS [row ${state.settings_idx}]: vol=${state.volume}% muted=${state.muted} disp=${state.display_mode} | w/s/a/d/enter/b\n")
+        }
+        .PowerMenu => {
+            out.push(">>> MODAL POWER [row ${state.power_idx}]: 0=Sleep 1=Reboot 2=PowerOff | w/s/enter/b\n")
+        }
+    }
+    out.push("Status: ${state.last_status}\n")
+    std.sys.Stdio.eprintln(out)
+}
+
+priv fn process_cli_token(mut state: tv_core.TvShellState, tok: str, mode: ExecMode) -> bool needs { std.sys.Process } {
+    let clean = tok.trim()
+    if clean == "q" || clean == "quit" { return false }
+    let ev = tv_core.map_cli_token(clean)
+    match ev {
+        .Nav { dir } => {
+            let act = state.apply_nav(dir)
+            let msg = dispatch_shell_action(state, act, mode)
+            if !msg.is_empty() { state.last_status = msg }
+        }
+        .VolUp => {
+            if state.volume <= 95u8 { state.volume += 5u8 } else { state.volume = 100u8 }
+            state.last_status = apply_system_volume(state.volume, state.muted, mode)
+        }
+        .VolDown => {
+            if state.volume >= 5u8 { state.volume -= 5u8 } else { state.volume = 0u8 }
+            state.last_status = apply_system_volume(state.volume, state.muted, mode)
+        }
+        .Mute => {
+            state.muted = !state.muted
+            state.last_status = apply_system_volume(state.volume, state.muted, mode)
+        }
+        _ => ()
+    }
+    true
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, sql.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let db_path = std.sys.Env.var("BLOOD_TV_DB") ?? "/tmp/blood_tv_os.db"
+        let scan_dir = std.sys.Env.var("BLOOD_TV_MEDIA_DIR") ?? ""
+        let mode = ExecMode.DryRun
+        let interactive = false
+        let visible_cols = 4u64
+        let i = 0u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "--live" { mode = .Live }
+            else if a == "--interactive" { interactive = true }
+            else if a == "--cols" && i + 1u64 < args.len() {
+                i += 1u64
+                let parsed = try { std.num.parse_u64(args[i])? } catch {
+                    Malformed {} => 4u64
+                    std.Overflow {} => 4u64
+                }
+                visible_cols = if parsed > 0u64 { parsed } else { 1u64 }
+            } else if a == "--db" && i + 1u64 < args.len() {
+                i += 1u64
+                db_path = args[i].clone()
+            } else if a == "--scan" && i + 1u64 < args.len() {
+                i += 1u64
+                scan_dir = args[i].clone()
+            }
+            i += 1u64
+        }
+
+        let cec_ok = provide { CecBridge } { CecBridge.available() }
+        let has_mpv = program_exists("mpv")
+        let has_cage = program_exists("cage")
+
+        let state = tv_core.default_home()
+        let db_count = 0u64
+        provide { sql.sqlite.Open(db_path, sql.sqlite.OpenOptions {}) } {
+            tv_storage.init_schema()?
+            let dir_exists = if scan_dir.is_empty() {
+                false
+            } else {
+                try { std.sys.Fs.exists(scan_dir)? } catch { std.sys.IoError { .. } => false }
+            }
+            if dir_exists {
+                let scanned = scan_directory_into_db(scan_dir)?
+                state.last_status = "Scanned ${scanned} media file(s)"
+            }
+            let added = load_library_rail(mut state)?
+            db_count = added
+        }
+
+        print_status(state, cec_ok, has_mpv, has_cage, db_count)
+
+        if !interactive {
+            // Run a deterministic smoke traversal & print resulting state
+            let _ = state.apply_nav(.Down)
+            let _ = state.apply_nav(.Right)
+            let _ = state.apply_nav(.Select)
+            let action = state.apply_nav(.Select)
+            let note = dispatch_shell_action(state, action, mode)
+            if !note.is_empty() { state.last_status = note }
+            render_screen(state, visible_cols)
+            return 0u8
+        }
+
+        std.sys.Stdio.eprintln("Interactive controls: w/s/a/d (nav), ok/enter (select), b (back), h (home), +/-/m (vol), q (quit)")
+        render_screen(state, visible_cols)
+        let pending = ""
+        let chunk = std.bytes.Bytes.with_capacity(1024u64)
+        let running = true
+        while running {
+            chunk.clear()
+            let n = std.sys.Stdio.read_in(mut chunk)?
+            if n == 0u64 {
+                if !pending.trim().is_empty() {
+                    if process_cli_token(mut state, pending, mode) {
+                        render_screen(state, visible_cols)
+                    }
+                }
+                break
+            }
+            let text = chunk.to_str()?
+            pending.push(text)
+            while running {
+                let nl = try { pending.find("\n")? } catch { NotFound {} => break }
+                let line = pending[0u64..nl].clone()
+                let rest = pending[nl + 1u64..pending.len()].clone()
+                pending = rest
+                if !process_cli_token(mut state, line, mode) {
+                    running = false
+                    break
+                }
+                render_screen(state, visible_cols)
+            }
+        }
+        0u8
+    }
+}

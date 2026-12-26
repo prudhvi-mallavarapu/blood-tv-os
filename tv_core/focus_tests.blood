@@ -1,0 +1,89 @@
+namespace tv_core
+
+test "rail navigation remembers per-rail column and clamps shorter rails" {
+    let f = FocusState.new(3u64, [5u64, 2u64, 4u64])
+    assert f.zone is .Hero
+
+    // Enter first rail
+    let _ = f.step(.Down)
+    assert f.zone is .Rails
+    assert f.rail_idx == 0u64
+    assert f.current_col() == 0u64
+
+    // Move right 3 times -> col 3 on rail 0
+    let _ = f.step(.Right)
+    let _ = f.step(.Right)
+    let _ = f.step(.Right)
+    assert f.current_col() == 3u64
+
+    // Move down to rail 1 (len 2) -> clamped to col 1
+    let _ = f.step(.Down)
+    assert f.rail_idx == 1u64
+    assert f.current_col() == 1u64
+
+    // Move back up to rail 0 -> remembers col 3
+    let _ = f.step(.Up)
+    assert f.rail_idx == 0u64
+    assert f.current_col() == 3u64
+
+    // Move up from rail 0 -> Hero -> TopBar
+    let _ = f.step(.Up)
+    assert f.zone is .Hero
+    let _ = f.step(.Up)
+    assert f.zone is .TopBar
+    let _ = f.step(.Right)
+    assert f.top_idx == 1u64
+
+    // Home resets back to Hero
+    let _ = f.step(.Home)
+    assert f.zone is .Hero
+}
+
+test "shell modal stack opens settings/detail and restores exact focus on back" {
+    let s = default_home()
+
+    // Navigate to Apps rail (rail 1), col 2 (RetroArch)
+    let _ = s.apply_nav(.Down)
+    let _ = s.apply_nav(.Down)
+    let _ = s.apply_nav(.Right)
+    let _ = s.apply_nav(.Right)
+    assert s.focus.rail_idx == 1u64
+    assert s.focus.current_col() == 2u64
+
+    // Select opens Detail modal
+    let act1 = s.apply_nav(.Select)
+    assert act1 is .None
+    assert s.overlay is .Detail { rail: 1u64, col: 2u64 }
+
+    // Select inside Detail launches app and restores focus
+    let act2 = s.apply_nav(.Select)
+    assert act2 is .LaunchCommand { tile_rail: 1u64, tile_col: 2u64 }
+    assert s.overlay is .None
+    assert s.focus.rail_idx == 1u64
+    assert s.focus.current_col() == 2u64
+
+    // Go to TopBar Settings icon (idx 1), open Settings, adjust volume, Back
+    let _ = s.apply_nav(.Home)
+    let _ = s.apply_nav(.Up)
+    let _ = s.apply_nav(.Right)
+    let _ = s.apply_nav(.Select)
+    assert s.overlay is .Settings
+    let _ = s.apply_nav(.Down)
+    let _ = s.apply_nav(.Down)
+    let _ = s.apply_nav(.Right)
+    assert s.volume == 40u8
+    let _ = s.apply_nav(.Back)
+    assert s.overlay is .None
+    assert s.focus.zone is .TopBar
+    assert s.focus.top_idx == 1u64
+}
+
+test "rail_scroll_x stays bounded and scrolls smoothly" {
+    let s0 = rail_scroll_x(0u64, 8u64, 280.0, 20.0, 1180.0)
+    assert s0 == 0.0
+    let s4 = rail_scroll_x(4u64, 8u64, 280.0, 20.0, 1180.0)
+    assert s4 > 0.0
+    let s7 = rail_scroll_x(7u64, 8u64, 280.0, 20.0, 1180.0)
+    // total_w = 8*280 + 7*20 = 2380; max_scroll = 2380 - 1180 = 1200
+    assert s7 == 1200.0
+}

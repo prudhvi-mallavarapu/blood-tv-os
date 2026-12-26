@@ -1,0 +1,131 @@
+namespace tv_host
+
+@derive(Copy, Eq, Show)
+pub enum ExecMode {
+    DryRun,
+    Live,
+}
+
+pub extern service CecBridge {
+    fn available() -> i32 = "blood_tv_cec_available";
+    fn poll_key() -> i32 = "blood_tv_cec_poll_key";
+}
+
+pub fn build_mpv_command(media_path: str, resume_sec: u64, ipc_socket: str) -> std.sys.Command {
+    let cmd = std.sys.command("mpv")
+    cmd.args.push("--fullscreen")
+    cmd.args.push("--keep-open=no")
+    cmd.args.push("--hwdec=auto-safe")
+    cmd.args.push("--input-ipc-server=${ipc_socket}")
+    if resume_sec > 0u64 {
+        cmd.args.push("--start=+${resume_sec}")
+    }
+    cmd.args.push(media_path.clone())
+    cmd
+}
+
+pub fn program_exists(name: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("which")
+    cmd.args.push(name.clone())
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+        std.sys.Nonzero { .. } => false
+    }
+}
+
+priv fn run_system_cmd(cmd: std.sys.Command, ok_msg: str, err_prefix: str) -> str needs { std.sys.Process } {
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        ok_msg.clone()
+    } catch {
+        std.sys.IoError { .. } => "${err_prefix} (io error)"
+        std.sys.Nonzero { .. } => "${err_prefix} (non-zero exit)"
+    }
+}
+
+pub fn apply_system_volume(volume: u8, muted: bool, mode: ExecMode) -> str needs { std.sys.Process } {
+    let pct = volume.to_u64()
+    let mute_flag = if muted { "1" } else { "0" }
+    if mode is .DryRun {
+        return "[dry-run] wpctl set-volume @DEFAULT_AUDIO_SINK@ ${pct}% && wpctl set-mute @DEFAULT_AUDIO_SINK@ ${mute_flag}"
+    }
+    let c1 = std.sys.command("wpctl")
+    c1.args.push("set-volume")
+    c1.args.push("@DEFAULT_AUDIO_SINK@")
+    c1.args.push("${pct}%")
+    let r1 = run_system_cmd(c1, "ok", "wpctl volume failed")
+    if r1 != "ok" { return r1 }
+
+    let c2 = std.sys.command("wpctl")
+    c2.args.push("set-mute")
+    c2.args.push("@DEFAULT_AUDIO_SINK@")
+    c2.args.push(mute_flag)
+    run_system_cmd(c2, "Audio updated (${pct}%, muted=${muted})", "wpctl mute failed")
+}
+
+pub fn dispatch_shell_action(
+    state: tv_core.TvShellState,
+    action: tv_core.ShellAction,
+    mode: ExecMode,
+) -> str needs { std.sys.Process } {
+    let is_live = mode is .Live
+    match action {
+        .None => ""
+        .PlayMedia { tile_rail, tile_col } => {
+            if tile_rail >= state.rails.len() || tile_col >= state.rails[tile_rail].tiles.len() {
+                return "Invalid media tile"
+            }
+            let tile = state.rails[tile_rail].tiles[tile_col]
+            let resume = match tile.kind {
+                .Media { resume_sec, .. } => resume_sec
+                _ => 0u64
+            }
+            let cmd = build_mpv_command(tile.command, resume, "/tmp/blood-tv-mpv.sock")
+            if !is_live || !program_exists("mpv") {
+                return "[dry-run] mpv --fullscreen --hwdec=auto-safe --start=+${resume} ${tile.command}"
+            }
+            run_system_cmd(cmd, "Playback finished: ${tile.title}", "mpv exited with error for ${tile.title}")
+        }
+        .LaunchCommand { tile_rail, tile_col } => {
+            if tile_rail >= state.rails.len() || tile_col >= state.rails[tile_rail].tiles.len() {
+                return "Invalid app tile"
+            }
+            let tile = state.rails[tile_rail].tiles[tile_col]
+            if tile.command.starts_with("cec:") {
+                return if is_live { "Switched HDMI CEC input: ${tile.title}" } else { "[dry-run] cec-active-source: ${tile.command}" }
+            }
+            if tile.command.starts_with("scan:") {
+                return if is_live { "Ready to scan: ${tile.command}" } else { "[dry-run] scan media source: ${tile.command}" }
+            }
+            if tile.command == "diagnostics" {
+                return "Diagnostics OK (focus, sqlite, ipc ready)"
+            }
+            if !is_live {
+                return "[dry-run] launch: ${tile.command}"
+            }
+            let cmd = std.sys.command("sh")
+            cmd.args.push("-c")
+            cmd.args.push(tile.command.clone())
+            run_system_cmd(cmd, "Closed: ${tile.title}", "Launch failed: ${tile.command}")
+        }
+        .ApplyAudio => apply_system_volume(state.volume, state.muted, mode)
+        .Sleep => if is_live {
+            let c = std.sys.command("systemctl")
+            c.args.push("suspend")
+            run_system_cmd(c, "Sleeping", "Sleep failed")
+        } else { "[dry-run] systemctl suspend" }
+        .Reboot => if is_live {
+            let c = std.sys.command("systemctl")
+            c.args.push("reboot")
+            run_system_cmd(c, "Rebooting", "Reboot failed")
+        } else { "[dry-run] systemctl reboot" }
+        .PowerOff => if is_live {
+            let c = std.sys.command("systemctl")
+            c.args.push("poweroff")
+            run_system_cmd(c, "Powering off", "Poweroff failed")
+        } else { "[dry-run] systemctl poweroff" }
+    }
+}

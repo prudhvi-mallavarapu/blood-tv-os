@@ -1,0 +1,20 @@
+Package {
+    name: "tv_host"
+    version: "0.1.0"
+    entry: "tv_host.main"
+    deps: [
+        Dep { name: "tv_core" }
+        Dep { name: "tv_storage", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    ffi: Ffi {
+        symbols: ["blood_tv_*"]
+        linux: Link {
+            c_sources: ["cec_shim.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra", "-Werror"]
+            libs: []
+        }
+    }
+    test_caps: [.Fs, .Env, .Clock, .Stdio, .Process]
+}

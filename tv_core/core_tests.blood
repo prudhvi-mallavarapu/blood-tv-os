@@ -1,0 +1,5 @@
+namespace tv_core
+
+test "phase 0 tv_core smoke" {
+    assert tv_core.version() == "0.1.0"
+}

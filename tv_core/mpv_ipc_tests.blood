@@ -1,0 +1,34 @@
+namespace tv_core
+
+test "mpv ipc command builders emit valid newline-delimited json" {
+    let cmd1 = mpv_cmd_loadfile("/media/film.mkv", 1u64)
+    assert cmd1.contains("\"loadfile\"")
+    assert cmd1.contains("\"/media/film.mkv\"")
+    assert cmd1.ends_with("\n")
+
+    let cmd_seek = mpv_cmd_seek_absolute(120u64, 4u64)
+    assert cmd_seek.contains("\"seek\"")
+    assert cmd_seek.contains("\"120\"")
+    assert cmd_seek.contains("\"absolute\"")
+
+    let cmd2 = mpv_cmd_cycle_pause(2u64)
+    assert cmd2.contains("\"cycle\"")
+    assert cmd2.contains("\"pause\"")
+
+    let cmd3 = mpv_cmd_seek_relative(-15i64, 3u64)
+    assert cmd3.contains("\"-15\"")
+}
+
+test "mpv ipc parser decodes file-loaded, time-pos, pause, and end-file" {
+    assert parse_mpv_event_line("{\"event\":\"file-loaded\"}") is .FileLoaded
+    assert parse_mpv_event_line("{\"event\":\"end-file\",\"reason\":\"eof\"}") is .EndFile
+    assert parse_mpv_event_line("{\"event\":\"property-change\",\"id\":1,\"name\":\"time-pos\",\"data\":342.81}") is .TimePos { sec: 342u64 }
+    assert parse_mpv_event_line("{\"event\":\"property-change\",\"id\":2,\"name\":\"duration\",\"data\":5400.0}") is .Duration { sec: 5400u64 }
+    assert parse_mpv_event_line("{\"event\":\"property-change\",\"id\":3,\"name\":\"pause\",\"data\":true}") is .Paused { paused: true }
+}
+
+test "video extension filter and title formatter" {
+    assert is_supported_video_file("Orbital_Horizon.2026.mkv")
+    assert !is_supported_video_file("poster.jpg")
+    assert title_from_filename("/mnt/media/Orbital_Horizon.4K.mkv") == "Orbital Horizon 4K"
+}

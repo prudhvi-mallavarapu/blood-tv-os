@@ -1,0 +1,50 @@
+namespace tv_host
+
+test "scanner discovers video files and loads local library rail into shell state" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("blood_tv_scan")?
+        defer {
+            try { std.r#test.TempDir.close(move dir)? } catch {
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("warn: TempDir cleanup failed")
+            }
+        }
+
+        std.sys.write_text(std.path.join(dir.path(), "Orbital_Horizon.4K.mkv"), "fake-video")?
+        std.sys.write_text(std.path.join(dir.path(), "poster.jpg"), "fake-image")?
+        std.sys.Fs.create_dir(std.path.join(dir.path(), "Season1.mkv"))?
+
+        provide { sql.sqlite.Memory } {
+            tv_storage.init_schema()?
+            let scanned = scan_directory_into_db(dir.path())?
+            assert scanned == 1u64
+
+            let state = tv_core.default_home()
+            let before_rails = state.rails.len()
+            let added = load_library_rail(mut state)?
+            assert added == 1u64
+            assert state.rails.len() == before_rails + 1u64
+            assert state.rails[before_rails].tiles[0].title == "Orbital Horizon 4K"
+        }
+    }
+}
+
+test "mpv command builder, internal dispatch, and cec shim work cleanly" {
+    let cmd = build_mpv_command("/media/movie.mkv", 240u64, "/tmp/mpv.sock")
+    assert cmd.program == "mpv"
+    assert cmd.args.contains("--start=+240")
+    assert cmd.args.contains("/media/movie.mkv")
+
+    let cec_avail = provide { CecBridge } { CecBridge.available() }
+    assert cec_avail == 0i32 || cec_avail == 1i32
+
+    let state = tv_core.default_home()
+    let note = provide { std.sys.Host } {
+        dispatch_shell_action(state, .PlayMedia { tile_rail: 0u64, tile_col: 0u64 }, .DryRun)
+    }
+    assert note.contains("[dry-run] mpv")
+
+    let diag_note = provide { std.sys.Host } {
+        dispatch_shell_action(state, .LaunchCommand { tile_rail: 1u64, tile_col: 3u64 }, .DryRun)
+    }
+    assert diag_note.contains("Diagnostics OK")
+}

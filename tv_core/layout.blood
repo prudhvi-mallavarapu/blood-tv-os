@@ -1,0 +1,116 @@
+namespace tv_core
+
+@derive(Copy, Eq, Show)
+pub enum SizeClass {
+    Compact,
+    Standard,
+    Large,
+}
+
+@derive(Copy)
+pub struct ScreenMetrics {
+    pub vw: f32,
+    pub vh: f32,
+    pub size_class: SizeClass,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub content_w: f32,
+    pub section_gap: f32,
+    pub rail_gap: f32,
+    pub visible_cols: u64,
+    pub hero_h: f32,
+    pub card_w: f32,
+    pub card_h: f32,
+    pub modal_w: f32,
+    pub compact_topbar: bool,
+}
+
+priv fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if !std.f32.is_finite(x) { return lo }
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Computes responsive 10-foot TV layout metrics for any viewport width/height in logical points.
+pub fn compute_screen_metrics(raw_vw: f32, raw_vh: f32) -> ScreenMetrics {
+    let vw = if std.f32.is_finite(raw_vw) && raw_vw > 0.0 { raw_vw } else { 1280.0 }
+    let vh = if std.f32.is_finite(raw_vh) && raw_vh > 0.0 { raw_vh } else { 720.0 }
+
+    let size_class: SizeClass = if vw < 720.0 {
+        .Compact
+    } else if vw < 1600.0 {
+        .Standard
+    } else {
+        .Large
+    }
+
+    let pad_x = clamp_f32(vw * 0.035, 12.0, 72.0)
+    let pad_y = clamp_f32(vh * 0.035, 12.0, 56.0)
+    let content_w = std.num.max<f32>(40.0, vw - 2.0 * pad_x)
+    let rail_gap = clamp_f32(vw * 0.014, 8.0, 24.0)
+    let section_gap = clamp_f32(vh * 0.025, 10.0, 28.0)
+
+    let visible_cols: u64 = if vw < 380.0 {
+        1u64
+    } else if vw < 620.0 {
+        2u64
+    } else if vw < 1050.0 {
+        3u64
+    } else if vw < 1650.0 {
+        4u64
+    } else if vw < 2200.0 {
+        5u64
+    } else {
+        6u64
+    }
+
+    let gaps_total = if visible_cols > 1u64 { (visible_cols - 1u64).to_f32() * rail_gap } else { 0.0 }
+    let raw_card_w = (content_w - gaps_total) / visible_cols.to_f32()
+    let card_w = std.num.min<f32>(content_w, std.num.max<f32>(80.0, raw_card_w))
+    let card_h = clamp_f32(card_w * 0.52, 84.0, 190.0)
+    let hero_h = clamp_f32(vh * 0.28, 96.0, 280.0)
+
+    let desired_modal = clamp_f32(vw * 0.52, 220.0, 620.0)
+    let modal_w = std.num.min<f32>(desired_modal, content_w)
+    let compact_topbar = vw < 760.0
+
+    ScreenMetrics {
+        vw,
+        vh,
+        size_class,
+        pad_x,
+        pad_y,
+        content_w,
+        section_gap,
+        rail_gap,
+        visible_cols,
+        hero_h,
+        card_w,
+        card_h,
+        modal_w,
+        compact_topbar,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct RailWindow {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Returns `[start, end)` tile slice keeping `active_col` inside the visible window.
+pub fn visible_rail_window(active_col: u64, total: u64, visible_cols: u64) -> RailWindow {
+    if total == 0u64 || visible_cols == 0u64 {
+        return RailWindow { start: 0u64, end: 0u64 }
+    }
+    if total <= visible_cols {
+        return RailWindow { start: 0u64, end: total }
+    }
+    let clamped_col = std.num.min<u64>(active_col, total - 1u64)
+    let start = if clamped_col >= visible_cols {
+        clamped_col - visible_cols + 1u64
+    } else {
+        0u64
+    }
+    let end = std.num.min<u64>(start + visible_cols, total)
+    RailWindow { start, end }
+}

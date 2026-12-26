@@ -1,0 +1,306 @@
+namespace tv_core
+
+@derive(Copy, Eq, Show)
+pub enum TileKind {
+    Media { duration_sec: u64, resume_sec: u64 },
+    App,
+    Input,
+}
+
+pub struct Tile {
+    pub id: str,
+    pub title: str,
+    pub subtitle: str,
+    pub badge: str,
+    pub command: str,
+    pub kind: TileKind,
+    pub accent_rgb: u32,
+}
+
+pub struct Rail {
+    pub id: str,
+    pub title: str,
+    pub tiles: Vec<Tile>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum OverlayKind {
+    None,
+    Detail { rail: u64, col: u64 },
+    Settings,
+    PowerMenu,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ShellAction {
+    None,
+    LaunchCommand { tile_rail: u64, tile_col: u64 },
+    PlayMedia { tile_rail: u64, tile_col: u64 },
+    ApplyAudio,
+    PowerOff,
+    Reboot,
+    Sleep,
+}
+
+pub struct TvShellState {
+    pub rails: Vec<Rail>,
+    pub focus: FocusState,
+    pub overlay: OverlayKind = .None,
+    pub settings_idx: u64 = 0u64,
+    pub power_idx: u64 = 0u64,
+    pub volume: u8 = 35u8,
+    pub muted: bool = false,
+    pub wifi_name: str = "HomeNet-5G",
+    pub bt_device: str = "Living Room Remote",
+    pub display_mode: str = "3840x2160 @ 60Hz",
+    pub audio_sink: str = "HDMI ARC",
+    pub last_status: str = "Ready",
+}
+
+pub fn default_home() -> TvShellState {
+    let continue_tiles: Vec<Tile> = [
+        Tile {
+            id: "media_solaris",
+            title: "Orbital Horizon",
+            subtitle: "4K HDR10 • 24m left",
+            badge: "RESUME",
+            command: "/media/movies/orbital_horizon.mkv",
+            kind: .Media { duration_sec: 7200u64, resume_sec: 5760u64 },
+            accent_rgb: 0x3B82F6u32,
+        },
+        Tile {
+            id: "media_alpine",
+            title: "Alpine Transit",
+            subtitle: "1080p • 42m left",
+            badge: "RESUME",
+            command: "/media/docs/alpine_transit.mp4",
+            kind: .Media { duration_sec: 3600u64, resume_sec: 1080u64 },
+            accent_rgb: 0x10B981u32,
+        },
+        Tile {
+            id: "media_cosmos",
+            title: "Deep Current",
+            subtitle: "4K • 12m left",
+            badge: "RESUME",
+            command: "/media/series/deep_current_e03.mkv",
+            kind: .Media { duration_sec: 2700u64, resume_sec: 1980u64 },
+            accent_rgb: 0x8B5CF6u32,
+        },
+    ]
+    let app_tiles: Vec<Tile> = [
+        Tile {
+            id: "app_jellyfin",
+            title: "Jellyfin",
+            subtitle: "Home Media Server",
+            badge: "APP",
+            command: "jellyfin-mpv-shim",
+            kind: .App,
+            accent_rgb: 0x6366F1u32,
+        },
+        Tile {
+            id: "app_youtube",
+            title: "YouTube TV",
+            subtitle: "Web Kiosk",
+            badge: "WEB",
+            command: "chromium --kiosk https://youtube.com/tv",
+            kind: .App,
+            accent_rgb: 0xEF4444u32,
+        },
+        Tile {
+            id: "app_retro",
+            title: "RetroArch",
+            subtitle: "Console Emulation",
+            badge: "GAME",
+            command: "retroarch --fullscreen",
+            kind: .App,
+            accent_rgb: 0xF59E0Bu32,
+        },
+        Tile {
+            id: "app_terminal",
+            title: "System Console",
+            subtitle: "Diagnostics & Logs",
+            badge: "SYS",
+            command: "diagnostics",
+            kind: .App,
+            accent_rgb: 0x14B8A6u32,
+        },
+    ]
+    let input_tiles: Vec<Tile> = [
+        Tile {
+            id: "input_hdmi1",
+            title: "HDMI 1 • Console",
+            subtitle: "CEC Active Source",
+            badge: "INPUT",
+            command: "cec:hdmi1",
+            kind: .Input,
+            accent_rgb: 0x64748Bu32,
+        },
+        Tile {
+            id: "input_nas",
+            title: "NAS Library",
+            subtitle: "/mnt/media",
+            badge: "SMB",
+            command: "scan:/mnt/media",
+            kind: .Input,
+            accent_rgb: 0x0EA5E9u32,
+        },
+    ]
+
+    let rails: Vec<Rail> = [
+        Rail { id: "continue", title: "Continue Watching", tiles: move continue_tiles },
+        Rail { id: "apps", title: "Apps & Channels", tiles: move app_tiles },
+        Rail { id: "inputs", title: "Sources & Storage", tiles: move input_tiles },
+    ]
+    let lens: Vec<u64> = []
+    for i in 0..rails.len() {
+        lens.push(rails[i].tiles.len())
+    }
+    TvShellState {
+        rails: move rails,
+        focus: FocusState.new(3u64, lens),
+    }
+}
+
+pub fn TvShellState.apply_nav(mut s: TvShellState, dir: NavDir) -> ShellAction {
+    match s.overlay {
+        .Detail { rail, col } => {
+            match dir {
+                .Back | .Home => {
+                    s.overlay = .None
+                    let _ = s.focus.pop_modal()
+                    if dir is .Home {
+                        let _ = s.focus.step(.Home)
+                    }
+                    .None
+                }
+                .Select => {
+                    s.overlay = .None
+                    let _ = s.focus.pop_modal()
+                    if rail < s.rails.len() && col < s.rails[rail].tiles.len() {
+                        match s.rails[rail].tiles[col].kind {
+                            .Media { .. } => {
+                                s.last_status = "Playing ${s.rails[rail].tiles[col].title}"
+                                .PlayMedia { tile_rail: rail, tile_col: col }
+                            }
+                            .App | .Input => {
+                                s.last_status = "Launching ${s.rails[rail].tiles[col].title}"
+                                .LaunchCommand { tile_rail: rail, tile_col: col }
+                            }
+                        }
+                    } else {
+                        .None
+                    }
+                }
+                _ => .None
+            }
+        }
+        .Settings => {
+            match dir {
+                .Up => {
+                    if s.settings_idx > 0u64 { s.settings_idx -= 1u64 }
+                    .None
+                }
+                .Down => {
+                    if s.settings_idx + 1u64 < 4u64 { s.settings_idx += 1u64 }
+                    .None
+                }
+                .Left => {
+                    if s.settings_idx == 2u64 && s.volume > 0u8 {
+                        s.volume = if s.volume >= 5u8 { s.volume - 5u8 } else { 0u8 }
+                        return .ApplyAudio
+                    }
+                    .None
+                }
+                .Right => {
+                    if s.settings_idx == 2u64 && s.volume < 100u8 {
+                        s.volume = if s.volume <= 95u8 { s.volume + 5u8 } else { 100u8 }
+                        return .ApplyAudio
+                    }
+                    .None
+                }
+                .Select => {
+                    if s.settings_idx == 2u64 {
+                        s.muted = !s.muted
+                        return .ApplyAudio
+                    } else if s.settings_idx == 3u64 {
+                        s.display_mode = if s.display_mode == "3840x2160 @ 60Hz" {
+                            "1920x1080 @ 60Hz"
+                        } else {
+                            "3840x2160 @ 60Hz"
+                        }
+                    }
+                    .None
+                }
+                .Back | .Home => {
+                    s.overlay = .None
+                    let _ = s.focus.pop_modal()
+                    if dir is .Home { let _ = s.focus.step(.Home) }
+                    .None
+                }
+            }
+        }
+        .PowerMenu => {
+            match dir {
+                .Up => {
+                    if s.power_idx > 0u64 { s.power_idx -= 1u64 }
+                    .None
+                }
+                .Down => {
+                    if s.power_idx + 1u64 < 3u64 { s.power_idx += 1u64 }
+                    .None
+                }
+                .Select => {
+                    s.overlay = .None
+                    let _ = s.focus.pop_modal()
+                    if s.power_idx == 0u64 { .Sleep }
+                    else if s.power_idx == 1u64 { .Reboot }
+                    else { .PowerOff }
+                }
+                .Back | .Home => {
+                    s.overlay = .None
+                    let _ = s.focus.pop_modal()
+                    if dir is .Home { let _ = s.focus.step(.Home) }
+                    .None
+                }
+                _ => .None
+            }
+        }
+        .None => {
+            let outcome = s.focus.step(dir)
+            match outcome {
+                .Activated { target } => {
+                    match target.zone {
+                        .TopBar => {
+                            if target.top_idx == 1u64 {
+                                s.focus.push_modal()
+                                s.settings_idx = 0u64
+                                s.overlay = .Settings
+                            } else if target.top_idx == 2u64 {
+                                s.focus.push_modal()
+                                s.power_idx = 0u64
+                                s.overlay = .PowerMenu
+                            } else {
+                                s.last_status = "Search selected"
+                            }
+                            .None
+                        }
+                        .Hero => {
+                            if s.rails.len() > 0u64 && s.rails[0].tiles.len() > 0u64 {
+                                s.last_status = "Playing ${s.rails[0].tiles[0].title}"
+                                .PlayMedia { tile_rail: 0u64, tile_col: 0u64 }
+                            } else {
+                                .None
+                            }
+                        }
+                        .Rails => {
+                            s.focus.push_modal()
+                            s.overlay = .Detail { rail: target.rail_idx, col: target.col_idx }
+                            .None
+                        }
+                    }
+                }
+                _ => .None
+            }
+        }
+    }
+}

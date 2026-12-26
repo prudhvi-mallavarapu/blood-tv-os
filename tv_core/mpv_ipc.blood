@@ -1,0 +1,171 @@
+namespace tv_core
+
+@derive(Copy, Eq, Show)
+pub enum MpvEventKind {
+    Unknown,
+    FileLoaded,
+    EndFile,
+    TimePos { sec: u64 },
+    Duration { sec: u64 },
+    Paused { paused: bool },
+}
+
+@derive(std.Json)
+priv struct MpvLoadCmd {
+    command: Vec<str>,
+    request_id: u64,
+}
+
+@derive(std.Json)
+priv struct MpvPauseCmd {
+    command: Vec<str>,
+    request_id: u64,
+}
+
+pub fn mpv_cmd_loadfile(path: str, req_id: u64) -> str {
+    let payload = std.json.encode(MpvLoadCmd { command: ["loadfile", path.clone(), "replace"], request_id: req_id })
+    "${payload}\n"
+}
+
+pub fn mpv_cmd_seek_absolute(pos_sec: u64, req_id: u64) -> str {
+    let p_str = ""
+    p_str.push_u64(pos_sec)
+    let payload = std.json.encode(MpvPauseCmd { command: ["seek", p_str, "absolute"], request_id: req_id })
+    "${payload}\n"
+}
+
+pub fn mpv_cmd_cycle_pause(req_id: u64) -> str {
+    let payload = std.json.encode(MpvPauseCmd { command: ["cycle", "pause"], request_id: req_id })
+    "${payload}\n"
+}
+
+pub fn mpv_cmd_seek_relative(delta_sec: i64, req_id: u64) -> str {
+    let d_str = ""
+    if delta_sec < 0i64 {
+        d_str.push("-")
+        d_str.push_u64((0i64 - delta_sec).to_u64())
+    } else {
+        d_str.push_u64(delta_sec.to_u64())
+    }
+    let payload = std.json.encode(MpvPauseCmd { command: ["seek", d_str, "relative"], request_id: req_id })
+    "${payload}\n"
+}
+
+pub fn mpv_cmd_observe_property(obs_id: u64, prop: str, req_id: u64) -> str {
+    let id_str = ""
+    id_str.push_u64(obs_id)
+    let payload = std.json.encode(MpvPauseCmd { command: ["observe_property", id_str, prop.clone()], request_id: req_id })
+    "${payload}\n"
+}
+
+pub fn mpv_cmd_set_volume(vol: u8, req_id: u64) -> str {
+    let v_str = ""
+    v_str.push_u64(vol.to_u64())
+    let payload = std.json.encode(MpvPauseCmd { command: ["set_property", "volume", v_str], request_id: req_id })
+    "${payload}\n"
+}
+
+pub fn mpv_cmd_quit(req_id: u64) -> str {
+    let payload = std.json.encode(MpvPauseCmd { command: ["quit"], request_id: req_id })
+    "${payload}\n"
+}
+
+priv fn parse_u64_prefix(raw: str) -> Option<u64> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let digits = ""
+    let zero: u32 = '0'
+    let nine: u32 = '9'
+    for c in s.chars() {
+        if c >= zero && c <= nine {
+            let b: Vec<u8> = [c.to_u8()]
+            let ch_s = try { std.text.from_utf8(b)? } catch { Malformed {} => return .None }
+            digits.push(ch_s)
+        } else {
+            break
+        }
+    }
+    if digits.is_empty() { return .None }
+    try { .Some(std.num.parse_u64(digits)?) } catch {
+        Malformed {} => .None
+        std.Overflow {} => .None
+    }
+}
+
+priv fn extract_data_u64(trimmed: str) -> Option<u64> {
+    let idx = try { trimmed.find("\"data\"")? } catch { NotFound {} => return .None }
+    let after_key = trimmed[idx + 6u64..trimmed.len()].trim()
+    if !after_key.starts_with(":") { return .None }
+    let rest = after_key[1u64..after_key.len()]
+    parse_u64_prefix(rest)
+}
+
+/// Parses a single JSON line emitted by `mpv --input-ipc-server`.
+pub fn parse_mpv_event_line(line: str) -> MpvEventKind {
+    let trimmed = line.trim()
+    if trimmed.is_empty() { return .Unknown }
+    if trimmed.contains("\"event\":\"file-loaded\"") || trimmed.contains("\"event\": \"file-loaded\"") {
+        return .FileLoaded
+    }
+    if trimmed.contains("\"event\":\"end-file\"") || trimmed.contains("\"event\": \"end-file\"") {
+        return .EndFile
+    }
+    if trimmed.contains("\"name\":\"time-pos\"") || trimmed.contains("\"name\": \"time-pos\"") {
+        if extract_data_u64(trimmed) is .Some(sec) {
+            return .TimePos { sec }
+        }
+    }
+    if trimmed.contains("\"name\":\"duration\"") || trimmed.contains("\"name\": \"duration\"") {
+        if extract_data_u64(trimmed) is .Some(sec) {
+            return .Duration { sec }
+        }
+    }
+    if trimmed.contains("\"name\":\"pause\"") || trimmed.contains("\"name\": \"pause\"") {
+        if trimmed.contains("\"data\":true") || trimmed.contains("\"data\": true") {
+            return .Paused { paused: true }
+        }
+        if trimmed.contains("\"data\":false") || trimmed.contains("\"data\": false") {
+            return .Paused { paused: false }
+        }
+    }
+    .Unknown
+}
+
+pub fn is_supported_video_file(filename: str) -> bool {
+    let lower = filename.trim()
+    lower.ends_with(".mp4")
+        || lower.ends_with(".mkv")
+        || lower.ends_with(".webm")
+        || lower.ends_with(".mov")
+        || lower.ends_with(".avi")
+        || lower.ends_with(".m4v")
+        || lower.ends_with(".MP4")
+        || lower.ends_with(".MKV")
+        || lower.ends_with(".WEBM")
+        || lower.ends_with(".MOV")
+        || lower.ends_with(".AVI")
+        || lower.ends_with(".M4V")
+}
+
+pub fn title_from_filename(filename: str) -> str {
+    let clean = filename.trim()
+    let base = clean
+    // Strip directory prefix if present
+    let parts = clean.split("/")
+    if parts.len() > 0u64 {
+        base = parts[parts.len() - 1u64]
+    }
+    // Strip extension after last '.'
+    let dot_parts = base.split(".")
+    let stem = if dot_parts.len() > 1u64 {
+        let joined = ""
+        for i in 0..(dot_parts.len() - 1u64) {
+            if i > 0u64 { joined.push(".") }
+            joined.push(dot_parts[i])
+        }
+        joined
+    } else {
+        base
+    }
+    stem.replace("_", " ").replace(".", " ").trim()
+}

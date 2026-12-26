@@ -1,0 +1,19 @@
+# Blood compiler & native build outputs
+.blood/
+target/
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.lib
+*.exp
+*.exe
+*.pdb
+
+# Runtime SQLite databases & logs
+*.db
+*.db-wal
+*.db-shm
+*.log

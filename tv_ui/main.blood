@@ -1,0 +1,254 @@
+namespace tv_ui
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Nav { dir: tv_core.NavDir },
+    ToggleFullscreen,
+    Quit,
+}
+
+pub struct AppState {
+    pub shell: tv_core.TvShellState = tv_core.default_home(),
+}
+
+priv fn rgb(r: f32, g: f32, b: f32) -> ui.Color {
+    ui.Color { r, g, b, a: 1.0 }
+}
+
+priv fn accent_color(rgb_u32: u32) -> ui.Color {
+    let r = ((rgb_u32 >> 16u32) & 0xFFu32).to_f32() / 255.0
+    let g = ((rgb_u32 >> 8u32) & 0xFFu32).to_f32() / 255.0
+    let b = (rgb_u32 & 0xFFu32).to_f32() / 255.0
+    rgb(r, g, b)
+}
+
+priv fn draw_top_bar(s: tv_core.TvShellState, m: tv_core.ScreenMetrics, mut v: ui.View<Msg>) {
+    let is_top = s.focus.zone is .TopBar
+    let labels: Vec<str> = ["Search", "Settings", "Power"]
+    let btn_pad_x = if m.compact_topbar { 12.0 } else { 18.0 }
+    let btn_pad_y = if m.compact_topbar { 8.0 } else { 10.0 }
+    let btn_gap = if m.compact_topbar { 8.0 } else { 14.0 }
+    v.row("topbar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.row("brand", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.text("brand_name", "BLOOD TV", ui.StyleId.none())
+            if !m.compact_topbar {
+                v.text("status", s.last_status, ui.StyleId.none())
+            }
+        }
+        v.row("top_actions", ui.Box { w: .Hug, gap: btn_gap, align: .Center }) { mut v =>
+            for i in 0..labels.len() {
+                let focused = is_top && s.focus.top_idx == i
+                let bg = if focused { rgb(0.23, 0.51, 0.96) } else { rgb(0.14, 0.16, 0.22) }
+                let st = v.style(ui.Style {
+                    bg: .Some(bg),
+                    pad: ui.Insets.xy(btn_pad_x, btn_pad_y),
+                    radius: 10.0,
+                })
+                v.row_ix(i, ui.Box { w: .Hug, style: st }) { mut v =>
+                    v.text("lbl", labels[i], ui.StyleId.none())
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_hero(s: tv_core.TvShellState, m: tv_core.ScreenMetrics, mut v: ui.View<Msg>) {
+    let focused = s.focus.zone is .Hero
+    let border_c = if focused { rgb(0.96, 0.98, 1.0) } else { rgb(0.22, 0.25, 0.34) }
+    let hero_pad = if m.size_class is .Compact { 18.0 } else { 28.0 }
+    let hero_style = v.style(ui.Style {
+        bg: .Some(rgb(0.10, 0.14, 0.24)),
+        border: .Some(border_c),
+        border_w: if focused { 3.0 } else { 1.0 },
+        pad: ui.Insets.all(hero_pad),
+        radius: 18.0,
+        clip_children: true,
+    })
+    v.col("hero", ui.Box { w: .Fill, h: .Fixed(m.hero_h), gap: 8.0, justify: .End, style: hero_style }) { mut v =>
+        v.text("hero_badge", "FEATURED • RESUME WATCHING", ui.StyleId.none())
+        v.text("hero_title", "Orbital Horizon", ui.StyleId.none())
+        if !m.compact_topbar {
+            v.text("hero_sub", "4K HDR10 • 24m remaining • Press Enter to Resume", ui.StyleId.none())
+        }
+    }
+}
+
+priv fn draw_rails(s: tv_core.TvShellState, m: tv_core.ScreenMetrics, mut v: ui.View<Msg>) {
+    let in_rails = s.focus.zone is .Rails
+    let card_pad = if m.size_class is .Compact { 12.0 } else { 16.0 }
+    let row_clip = v.style(ui.Style { clip_children: true })
+    v.col("rails", ui.Box { w: .Fill, gap: m.section_gap }) { mut v =>
+        for ri in 0..s.rails.len() {
+            let rail = s.rails[ri]
+            let active_rail = in_rails && s.focus.rail_idx == ri
+            let active_col = s.focus.rail_col(ri)
+            let win = tv_core.visible_rail_window(active_col, rail.tiles.len(), m.visible_cols)
+            let range_lbl = if win.end == 0u64 {
+                "0/0"
+            } else {
+                "${win.start + 1u64}..${win.end}/${rail.tiles.len()}"
+            }
+            v.col_ix(ri, ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                v.text("rail_title", "${rail.title} (${range_lbl})", ui.StyleId.none())
+                v.row("rail_cards", ui.Box { w: .Fill, gap: m.rail_gap, style: row_clip }) { mut v =>
+                    for ci in win.start..win.end {
+                        let tile = rail.tiles[ci]
+                        let focused = active_rail && active_col == ci
+                        let border_c = if focused { rgb(0.98, 0.98, 1.0) } else { accent_color(tile.accent_rgb) }
+                        let card_bg = if focused { rgb(0.18, 0.22, 0.34) } else { rgb(0.11, 0.13, 0.18) }
+                        let st = v.style(ui.Style {
+                            bg: .Some(card_bg),
+                            border: .Some(border_c),
+                            border_w: if focused { 3.0 } else { 1.0 },
+                            pad: ui.Insets.all(card_pad),
+                            radius: 14.0,
+                            clip_children: true,
+                        })
+                        v.col_ix(ci, ui.Box { w: .Fixed(m.card_w), h: .Fixed(m.card_h), gap: 4.0, justify: .End, style: st }) { mut v =>
+                            v.text("badge", tile.badge, ui.StyleId.none())
+                            v.text("title", tile.title, ui.StyleId.none())
+                            if !m.compact_topbar {
+                                v.text("sub", tile.subtitle, ui.StyleId.none())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_overlay(s: tv_core.TvShellState, m: tv_core.ScreenMetrics, mut v: ui.View<Msg>) {
+    let modal_pad = if m.size_class is .Compact { 20.0 } else { 28.0 }
+    match s.overlay {
+        .None => ()
+        .Detail { rail, col } => {
+            if rail < s.rails.len() && col < s.rails[rail].tiles.len() {
+                let tile = s.rails[rail].tiles[col]
+                let modal = v.style(ui.Style {
+                    bg: .Some(rgb(0.08, 0.10, 0.16)),
+                    border: .Some(rgb(0.35, 0.60, 0.98)),
+                    border_w: 2.0,
+                    pad: ui.Insets.all(modal_pad),
+                    radius: 18.0,
+                    overlay: true,
+                    clip_children: true,
+                })
+                v.col("detail_modal", ui.Box { w: .Fixed(m.modal_w), gap: 12.0, style: modal }) { mut v =>
+                    v.text("d_title", tile.title, ui.StyleId.none())
+                    v.text("d_sub", tile.subtitle, ui.StyleId.none())
+                    v.text("d_cmd", "Target: ${tile.command}", ui.StyleId.none())
+                    v.text("d_hint", "Enter: Launch / Play   •   Esc: Back", ui.StyleId.none())
+                }
+            }
+        }
+        .Settings => {
+            let modal = v.style(ui.Style {
+                bg: .Some(rgb(0.08, 0.10, 0.16)),
+                border: .Some(rgb(0.35, 0.60, 0.98)),
+                border_w: 2.0,
+                pad: ui.Insets.all(modal_pad),
+                radius: 18.0,
+                overlay: true,
+                clip_children: true,
+            })
+            let mute_lbl = if s.muted { "Muted" } else { "${s.volume}%" }
+            let rows: Vec<str> = [
+                "Wi-Fi: ${s.wifi_name}",
+                "Bluetooth: ${s.bt_device}",
+                "Volume (Left/Right, Enter=Mute): ${mute_lbl}",
+                "Display (Enter=Toggle): ${s.display_mode}",
+            ]
+            v.col("settings_modal", ui.Box { w: .Fixed(m.modal_w), gap: 12.0, style: modal }) { mut v =>
+                v.text("s_head", "System Settings", ui.StyleId.none())
+                for i in 0..rows.len() {
+                    let sel = s.settings_idx == i
+                    let rst = v.style(ui.Style {
+                        bg: .Some(if sel { rgb(0.22, 0.45, 0.90) } else { rgb(0.13, 0.16, 0.23) }),
+                        pad: ui.Insets.xy(16.0, 10.0),
+                        radius: 10.0,
+                    })
+                    v.row_ix(i, ui.Box { w: .Fill, style: rst }) { mut v =>
+                        v.text("txt", rows[i], ui.StyleId.none())
+                    }
+                }
+            }
+        }
+        .PowerMenu => {
+            let modal = v.style(ui.Style {
+                bg: .Some(rgb(0.08, 0.10, 0.16)),
+                border: .Some(rgb(0.94, 0.32, 0.32)),
+                border_w: 2.0,
+                pad: ui.Insets.all(modal_pad),
+                radius: 18.0,
+                overlay: true,
+                clip_children: true,
+            })
+            let pw = std.num.min<f32>(380.0, m.modal_w)
+            let opts: Vec<str> = ["Sleep TV", "Reboot", "Power Off"]
+            v.col("power_modal", ui.Box { w: .Fixed(pw), gap: 12.0, style: modal }) { mut v =>
+                v.text("p_head", "Power", ui.StyleId.none())
+                for i in 0..opts.len() {
+                    let sel = s.power_idx == i
+                    let pst = v.style(ui.Style {
+                        bg: .Some(if sel { rgb(0.85, 0.26, 0.26) } else { rgb(0.14, 0.16, 0.22) }),
+                        pad: ui.Insets.xy(16.0, 10.0),
+                        radius: 10.0,
+                    })
+                    v.row_ix(i, ui.Box { w: .Fill, style: pst }) { mut v =>
+                        v.text("txt", opts[i], ui.StyleId.none())
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    // Reading v.width()/v.height() marks the frame viewport-dependent so any resize rebuilds cleanly.
+    let vw = v.width()
+    let vh = v.height()
+    let m = tv_core.compute_screen_metrics(vw, vh)
+
+    let root_st = v.style(ui.Style {
+        bg: .Some(rgb(0.05, 0.06, 0.09)),
+        pad: ui.Insets.xy(m.pad_x, m.pad_y),
+    })
+    v.stack("frame", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.key(.Up, ui.Mods {}, .Nav { dir: .Up })
+        v.key(.Down, ui.Mods {}, .Nav { dir: .Down })
+        v.key(.Left, ui.Mods {}, .Nav { dir: .Left })
+        v.key(.Right, ui.Mods {}, .Nav { dir: .Right })
+        v.key(.Enter, ui.Mods {}, .Nav { dir: .Select })
+        v.key(.Space, ui.Mods {}, .Nav { dir: .Select })
+        v.key(.Escape, ui.Mods {}, .Nav { dir: .Back })
+        v.key(.Home, ui.Mods {}, .Nav { dir: .Home })
+        v.key(.F { n: 11u8 }, ui.Mods {}, .ToggleFullscreen)
+
+        v.col("launcher", ui.Box { w: .Fill, h: .Fill, gap: m.section_gap }) { mut v =>
+            draw_top_bar(s.shell, m, mut v)
+            v.scroll("body_scroll", ui.Box { w: .Fill, h: .Fill, gap: m.section_gap }) { mut v =>
+                draw_hero(s.shell, m, mut v)
+                draw_rails(s.shell, m, mut v)
+            }
+        }
+        draw_overlay(s.shell, m, mut v)
+    }
+}
+
+fn on(mut s: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Nav { dir } => {
+            let _ = s.shell.apply_nav(dir)
+        }
+        .ToggleFullscreen => cmds.fullscreen()
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.run("Blood TV OS", 1280.0, 720.0, AppState {}, draw, on)
+    }
+}

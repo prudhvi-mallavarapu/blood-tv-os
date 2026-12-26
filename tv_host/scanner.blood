@@ -1,0 +1,51 @@
+namespace tv_host
+
+pub fn scan_directory_into_db(dir: str) -> u64 needs { std.sys.Fs, sql.Db } fails { std.sys.IoError, sql.Error } {
+    let entries = std.sys.Fs.list(dir)?
+    let count = 0u64
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        let is_file = entry.kind is .File
+        if is_file && tv_core.is_supported_video_file(entry.name) {
+            let full_path = std.path.join(dir, entry.name)
+            let title = tv_core.title_from_filename(entry.name)
+            tv_storage.register_media(full_path, title)?
+            count += 1u64
+        }
+    }
+    count
+}
+
+pub fn load_library_rail(mut state: tv_core.TvShellState) -> u64 needs { sql.Db } fails { sql.Error } {
+    let rows = tv_storage.list_media()?
+    if rows.len() == 0u64 { return 0u64 }
+    let tiles: Vec<tv_core.Tile> = []
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let resume_min = r.resume_sec / 60i64
+        let sub = if r.resume_sec > 0i64 {
+            "Local Library • Resume at ${resume_min}m"
+        } else {
+            "Local Library • Ready to play"
+        }
+        let dur = if r.duration_sec > 0i64 { r.duration_sec.to_u64() } else { 0u64 }
+        let res = if r.resume_sec > 0i64 { r.resume_sec.to_u64() } else { 0u64 }
+        tiles.push(tv_core.Tile {
+            id: "lib_${i}",
+            title: r.title.clone(),
+            subtitle: sub,
+            badge: if res > 0u64 { "RESUME" } else { "LOCAL" },
+            command: r.path.clone(),
+            kind: .Media { duration_sec: dur, resume_sec: res },
+            accent_rgb: 0x0EA5E9u32,
+        })
+    }
+    let added = tiles.len()
+    state.rails.push(tv_core.Rail {
+        id: "local_library",
+        title: "Local Library",
+        tiles: move tiles,
+    })
+    state.focus.rails.push(tv_core.RailSpec { len: added, last_col: 0u64 })
+    added
+}

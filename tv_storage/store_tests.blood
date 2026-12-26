@@ -1,0 +1,20 @@
+namespace tv_storage
+
+test "sqlite schema stores, updates, and preserves resume positions on rescan" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        init_schema()?
+        upsert_media("/media/film.mkv", "Orbital Horizon", 7200i64, 342i64)?
+        upsert_media("/media/film.mkv", "Orbital Horizon", 7200i64, 900i64)?
+        // Rescanning must keep resume_sec = 900 intact
+        register_media("/media/film.mkv", "Orbital Horizon (4K)")?
+        let items = list_media()?
+        assert items.len() == 1u64
+        assert items[0].resume_sec == 900i64
+        assert items[0].duration_sec == 7200i64
+        assert items[0].title == "Orbital Horizon (4K)"
+
+        set_setting("display_mode", "3840x2160 @ 60Hz")?
+        let dm = get_setting("display_mode")?
+        assert dm == .Some("3840x2160 @ 60Hz")
+    }
+}

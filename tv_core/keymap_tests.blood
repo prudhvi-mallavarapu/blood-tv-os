@@ -1,0 +1,26 @@
+namespace tv_core
+
+test "evdev keycodes map to canonical TV inputs" {
+    assert map_evdev_keycode(103u32) is .Nav { dir: .Up }
+    assert map_evdev_keycode(352u32) is .Nav { dir: .Select }
+    assert map_evdev_keycode(158u32) is .Nav { dir: .Back }
+    assert map_evdev_keycode(172u32) is .Nav { dir: .Home }
+    assert map_evdev_keycode(115u32) is .VolUp
+    assert map_evdev_keycode(164u32) is .PlayPause
+    assert map_evdev_keycode(9999u32) is .Unknown
+}
+
+test "cec user control codes map to canonical TV inputs" {
+    assert map_cec_user_control(0x00u8) is .Nav { dir: .Select }
+    assert map_cec_user_control(0x01u8) is .Nav { dir: .Up }
+    assert map_cec_user_control(0x0Du8) is .Nav { dir: .Back }
+    assert map_cec_user_control(0x41u8) is .VolUp
+    assert map_cec_user_control(0x44u8) is .PlayPause
+}
+
+test "cli tokens map to canonical TV inputs" {
+    assert map_cli_token("right") is .Nav { dir: .Right }
+    assert map_cli_token("ok") is .Nav { dir: .Select }
+    assert map_cli_token("b") is .Nav { dir: .Back }
+    assert map_cli_token("vol+") is .VolUp
+}

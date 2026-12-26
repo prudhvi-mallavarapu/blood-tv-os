@@ -1,0 +1,289 @@
+namespace tv_core
+
+@derive(Copy, Eq, Show)
+pub enum NavDir {
+    Up,
+    Down,
+    Left,
+    Right,
+    Select,
+    Back,
+    Home,
+}
+
+@derive(Copy, Eq, Show)
+pub enum FocusZone {
+    TopBar,
+    Hero,
+    Rails,
+}
+
+@derive(Copy, Eq, Show)
+pub struct FocusTarget {
+    pub zone: FocusZone = .Rails,
+    pub top_idx: u64 = 0u64,
+    pub rail_idx: u64 = 0u64,
+    pub col_idx: u64 = 0u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum NavOutcome {
+    Moved,
+    Activated { target: FocusTarget },
+    Dismissed,
+    AtRoot,
+    Noop,
+}
+
+@derive(Copy, Eq)
+pub struct RailSpec {
+    pub len: u64 = 0u64,
+    pub last_col: u64 = 0u64,
+}
+
+pub struct FocusState {
+    pub zone: FocusZone = .Hero,
+    pub top_idx: u64 = 0u64,
+    pub top_count: u64 = 3u64,
+    pub rail_idx: u64 = 0u64,
+    pub preferred_col: u64 = 0u64,
+    pub rails: Vec<RailSpec> = [],
+    pub stack: Vec<FocusTarget> = [],
+}
+
+pub fn FocusState.new(top_count: u64, rail_lens: Vec<u64>) -> FocusState {
+    let specs: Vec<RailSpec> = []
+    for i in 0..rail_lens.len() {
+        specs.push(RailSpec { len: rail_lens[i], last_col: 0u64 })
+    }
+    let start_zone = if specs.len() > 0u64 { FocusZone.Hero } else { FocusZone.TopBar }
+    FocusState {
+        zone: start_zone,
+        top_idx: 0u64,
+        top_count,
+        rail_idx: 0u64,
+        preferred_col: 0u64,
+        rails: move specs,
+        stack: [],
+    }
+}
+
+pub fn FocusState.current(f: FocusState) -> FocusTarget {
+    let col = f.current_col()
+    FocusTarget {
+        zone: f.zone,
+        top_idx: f.top_idx,
+        rail_idx: f.rail_idx,
+        col_idx: col,
+    }
+}
+
+pub fn FocusState.rail_col(f: FocusState, ri: u64) -> u64 {
+    if ri < f.rails.len() {
+        let spec = f.rails[ri]
+        if spec.len == 0u64 { 0u64 }
+        else if spec.last_col >= spec.len { spec.len - 1u64 }
+        else { spec.last_col }
+    } else {
+        0u64
+    }
+}
+
+pub fn FocusState.current_col(f: FocusState) -> u64 {
+    f.rail_col(f.rail_idx)
+}
+
+pub fn FocusState.push_modal(mut f: FocusState) {
+    let snap = f.current()
+    f.stack.push(snap)
+}
+
+pub fn FocusState.pop_modal(mut f: FocusState) -> bool {
+    let prev = try { f.stack.pop()? } catch { NotFound {} => return false }
+    f.zone = prev.zone
+    f.top_idx = if f.top_count == 0u64 { 0u64 } else { std.num.min<u64>(prev.top_idx, f.top_count - 1u64) }
+    if f.rails.len() > 0u64 {
+        let ri = std.num.min<u64>(prev.rail_idx, f.rails.len() - 1u64)
+        f.rail_idx = ri
+        let rlen = f.rails[ri].len
+        let col = if rlen == 0u64 { 0u64 } else { std.num.min<u64>(prev.col_idx, rlen - 1u64) }
+        f.preferred_col = prev.col_idx
+        f.rails[ri].last_col = col
+    }
+    true
+}
+
+priv fn sync_rail_col_from_preferred(mut f: FocusState, ri: u64) {
+    if ri >= f.rails.len() { return }
+    let rlen = f.rails[ri].len
+    f.rails[ri].last_col = if rlen == 0u64 { 0u64 } else { std.num.min<u64>(f.preferred_col, rlen - 1u64) }
+}
+
+priv fn find_next_nonempty_rail(f: FocusState, from: u64, down: bool) -> Option<u64> {
+    let n = f.rails.len()
+    if n == 0u64 { return .None }
+    if down {
+        let i = from + 1u64
+        while i < n {
+            if f.rails[i].len > 0u64 { return .Some(i) }
+            i += 1u64
+        }
+        .None
+    } else {
+        if from == 0u64 { return .None }
+        let i = from - 1u64
+        loop {
+            if f.rails[i].len > 0u64 { return .Some(i) }
+            if i == 0u64 { break }
+            i -= 1u64
+        }
+        .None
+    }
+}
+
+priv fn first_nonempty_rail(f: FocusState) -> Option<u64> {
+    for i in 0..f.rails.len() {
+        if f.rails[i].len > 0u64 { return .Some(i) }
+    }
+    .None
+}
+
+pub fn FocusState.step(mut f: FocusState, dir: NavDir) -> NavOutcome {
+    match dir {
+        .Select => .Activated { target: f.current() }
+        .Back => {
+            if f.pop_modal() { .Dismissed }
+            else if !(f.zone is .Hero) {
+                f.zone = .Hero
+                .Moved
+            } else {
+                .AtRoot
+            }
+        }
+        .Home => {
+            f.stack.clear()
+            f.zone = .Hero
+            if first_nonempty_rail(f) is .Some(ri) {
+                f.rail_idx = ri
+            }
+            .Moved
+        }
+        .Left => {
+            match f.zone {
+                .TopBar => {
+                    if f.top_idx > 0u64 {
+                        f.top_idx -= 1u64
+                        .Moved
+                    } else {
+                        .Noop
+                    }
+                }
+                .Hero => .Noop
+                .Rails => {
+                    if f.rail_idx >= f.rails.len() { return .Noop }
+                    let col = f.current_col()
+                    if col > 0u64 {
+                        let next_c = col - 1u64
+                        f.rails[f.rail_idx].last_col = next_c
+                        f.preferred_col = next_c
+                        .Moved
+                    } else {
+                        .Noop
+                    }
+                }
+            }
+        }
+        .Right => {
+            match f.zone {
+                .TopBar => {
+                    if f.top_idx + 1u64 < f.top_count {
+                        f.top_idx += 1u64
+                        .Moved
+                    } else {
+                        .Noop
+                    }
+                }
+                .Hero => .Noop
+                .Rails => {
+                    if f.rail_idx >= f.rails.len() { return .Noop }
+                    let rlen = f.rails[f.rail_idx].len
+                    let col = f.current_col()
+                    if col + 1u64 < rlen {
+                        let next_c = col + 1u64
+                        f.rails[f.rail_idx].last_col = next_c
+                        f.preferred_col = next_c
+                        .Moved
+                    } else {
+                        .Noop
+                    }
+                }
+            }
+        }
+        .Up => {
+            match f.zone {
+                .TopBar => .Noop
+                .Hero => {
+                    if f.top_count > 0u64 {
+                        f.zone = .TopBar
+                        .Moved
+                    } else {
+                        .Noop
+                    }
+                }
+                .Rails => {
+                    if find_next_nonempty_rail(f, f.rail_idx, false) is .Some(prev_r) {
+                        f.rail_idx = prev_r
+                        sync_rail_col_from_preferred(mut f, prev_r)
+                        .Moved
+                    } else {
+                        f.zone = .Hero
+                        .Moved
+                    }
+                }
+            }
+        }
+        .Down => {
+            match f.zone {
+                .TopBar => {
+                    f.zone = .Hero
+                    .Moved
+                }
+                .Hero => {
+                    if first_nonempty_rail(f) is .Some(ri) {
+                        f.zone = .Rails
+                        f.rail_idx = ri
+                        sync_rail_col_from_preferred(mut f, ri)
+                        .Moved
+                    } else {
+                        .Noop
+                    }
+                }
+                .Rails => {
+                    if find_next_nonempty_rail(f, f.rail_idx, true) is .Some(next_r) {
+                        f.rail_idx = next_r
+                        sync_rail_col_from_preferred(mut f, next_r)
+                        .Moved
+                    } else {
+                        .Noop
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Computes horizontal scroll offset so `col_idx` stays comfortably visible inside `viewport_w`
+/// with a lead-in margin of one card width when scrolling past the first screenful.
+pub fn rail_scroll_x(col_idx: u64, total_items: u64, card_w: f32, gap: f32, viewport_w: f32) -> f32 {
+    if total_items == 0u64 || viewport_w <= 0.0 || card_w <= 0.0 { return 0.0 }
+    let step = card_w + gap
+    let total_w = total_items.to_f32() * card_w + (if total_items > 1u64 { (total_items - 1u64).to_f32() * gap } else { 0.0 })
+    if total_w <= viewport_w { return 0.0 }
+    let max_scroll = total_w - viewport_w
+    let item_x = col_idx.to_f32() * step
+    // Keep one card of look-ahead when advancing right, clamp to [0, max_scroll].
+    let desired = item_x - card_w * 0.5
+    if desired <= 0.0 { 0.0 }
+    else if desired >= max_scroll { max_scroll }
+    else { desired }
+}

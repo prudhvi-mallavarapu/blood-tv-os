@@ -1,0 +1,78 @@
+namespace tv_core
+
+@derive(Copy, Eq, Show)
+pub enum TvInputEvent {
+    Nav { dir: NavDir },
+    PlayPause,
+    SeekFwd,
+    SeekBack,
+    VolUp,
+    VolDown,
+    Mute,
+    Power,
+    Unknown,
+}
+
+/// Maps Linux `evdev` keycodes (`linux/input-event-codes.h`) to canonical TV events.
+pub fn map_evdev_keycode(code: u32) -> TvInputEvent {
+    match code {
+        103u32 => .Nav { dir: .Up }       // KEY_UP
+        108u32 => .Nav { dir: .Down }     // KEY_DOWN
+        105u32 => .Nav { dir: .Left }     // KEY_LEFT
+        106u32 => .Nav { dir: .Right }    // KEY_RIGHT
+        28u32  => .Nav { dir: .Select }   // KEY_ENTER
+        352u32 => .Nav { dir: .Select }   // KEY_OK
+        353u32 => .Nav { dir: .Select }   // KEY_SELECT
+        1u32   => .Nav { dir: .Back }     // KEY_ESC
+        158u32 => .Nav { dir: .Back }     // KEY_BACK
+        172u32 => .Nav { dir: .Home }     // KEY_HOMEPAGE
+        164u32 | 207u32 | 119u32 => .PlayPause // KEY_PLAYPAUSE / PLAY / PAUSE
+        208u32 | 163u32 => .SeekFwd       // KEY_FASTFORWARD / NEXTSONG
+        168u32 | 165u32 => .SeekBack      // KEY_REWIND / PREVIOUSSONG
+        115u32 => .VolUp                  // KEY_VOLUMEUP
+        114u32 => .VolDown                // KEY_VOLUMEDOWN
+        113u32 => .Mute                   // KEY_MUTE
+        116u32 => .Power                  // KEY_POWER
+        _ => .Unknown
+    }
+}
+
+/// Maps HDMI-CEC `cec_user_control_code` bytes to canonical TV events.
+pub fn map_cec_user_control(cec_code: u8) -> TvInputEvent {
+    match cec_code {
+        0x00u8 => .Nav { dir: .Select }   // CEC_USER_CONTROL_CODE_SELECT
+        0x01u8 => .Nav { dir: .Up }       // CEC_USER_CONTROL_CODE_UP
+        0x02u8 => .Nav { dir: .Down }     // CEC_USER_CONTROL_CODE_DOWN
+        0x03u8 => .Nav { dir: .Left }     // CEC_USER_CONTROL_CODE_LEFT
+        0x04u8 => .Nav { dir: .Right }    // CEC_USER_CONTROL_CODE_RIGHT
+        0x09u8 => .Nav { dir: .Home }     // CEC_USER_CONTROL_CODE_ROOT_MENU
+        0x0Du8 => .Nav { dir: .Back }     // CEC_USER_CONTROL_CODE_EXIT
+        0x40u8 => .Power                  // CEC_USER_CONTROL_CODE_POWER
+        0x41u8 => .VolUp                  // CEC_USER_CONTROL_CODE_VOLUME_UP
+        0x42u8 => .VolDown                // CEC_USER_CONTROL_CODE_VOLUME_DOWN
+        0x43u8 => .Mute                   // CEC_USER_CONTROL_CODE_MUTE
+        0x44u8 | 0x46u8 => .PlayPause     // CEC_USER_CONTROL_CODE_PLAY / PAUSE
+        0x48u8 => .SeekBack               // CEC_USER_CONTROL_CODE_REWIND
+        0x49u8 => .SeekFwd                // CEC_USER_CONTROL_CODE_FAST_FORWARD
+        _ => .Unknown
+    }
+}
+
+/// Maps simple interactive terminal commands (`w/a/s/d`, `enter`, `b`, `h`, `+`, `-`, `m`, `p`, `q`)
+/// for testing the TV shell in CLI/terminal mode.
+pub fn map_cli_token(tok: str) -> TvInputEvent {
+    let t = tok.trim()
+    if t == "w" || t == "up" { .Nav { dir: .Up } }
+    else if t == "s" || t == "down" { .Nav { dir: .Down } }
+    else if t == "a" || t == "left" { .Nav { dir: .Left } }
+    else if t == "d" || t == "right" { .Nav { dir: .Right } }
+    else if t == "" || t == "ok" || t == "enter" { .Nav { dir: .Select } }
+    else if t == "b" || t == "back" || t == "esc" { .Nav { dir: .Back } }
+    else if t == "h" || t == "home" { .Nav { dir: .Home } }
+    else if t == "+" || t == "vol+" { .VolUp }
+    else if t == "-" || t == "vol-" { .VolDown }
+    else if t == "m" || t == "mute" { .Mute }
+    else if t == "space" || t == "play" { .PlayPause }
+    else if t == "p" || t == "power" { .Power }
+    else { .Unknown }
+}

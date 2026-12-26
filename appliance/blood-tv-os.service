@@ -1,0 +1,21 @@
+[Unit]
+Description=Blood TV OS Kiosk Session
+After=systemd-user-sessions.service network-online.target sound.target NetworkManager.service bluetooth.service
+Wants=network-online.target
+
+[Service]
+User=tv
+Group=tv
+PAMName=login
+TTYPath=/dev/tty1
+StandardInput=tty
+UnsetEnvironment=TERM
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=BLOOD_TV_DB=/var/lib/blood-tv-os/library.db
+Environment=BLOOD_TV_MEDIA_DIR=/mnt/media
+ExecStart=/usr/local/bin/blood-tv-session.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target
